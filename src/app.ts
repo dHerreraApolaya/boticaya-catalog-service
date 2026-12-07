@@ -7,10 +7,19 @@ import { createPgProductCatalogRepository } from "./products/productCatalog.repo
 import type { Pool } from "pg";
 import { getInventory, getProducts } from "./products/product.repository.js";
 import { createOrdersRouter, orderErrorResponse } from "./modules/orders/orders.router.js";
+import { createProductImagesRouter } from "./modules/productImages/productImages.router.js";
+import type { ProductImagesService } from "./modules/productImages/productImages.service.js";
+import { publicImageUrl } from "./modules/productImages/storage.js";
 
 export function createApp(
   pool: Pool,
-  options: { ordersEnabled?: boolean; accessTokenSecret?: string } = {},
+  options: {
+    ordersEnabled?: boolean;
+    accessTokenSecret?: string;
+    /** Public Supabase project URL; product images are served from its public bucket. */
+    imagesBaseUrl?: string;
+    imageAdmin?: ProductImagesService;
+  } = {},
 ) {
   const app = express();
   app.disable("x-powered-by");
@@ -20,6 +29,12 @@ export function createApp(
     createPgProductSearchRepository(pool),
   );
   const catalog = createPgProductCatalogRepository(pool);
+  const withImageUrls = <T extends { image: { bucket: string; storagePath: string } | null }>(items: T[]) =>
+    items.map((item) =>
+      item.image && options.imagesBaseUrl
+        ? { ...item, image: { ...item.image, url: publicImageUrl(options.imagesBaseUrl, item.image.bucket, item.image.storagePath) } }
+        : item,
+    );
   app.get("/api/categories", async (_request, response) => {
     response.json(await catalog.categories());
   });
@@ -29,7 +44,8 @@ export function createApp(
       response.status(400).json({ error: "invalid_search",message: "Revisa los parámetros de búsqueda." });
       return;
     }
-    response.json(await catalog.find(search.data));
+    const page = await catalog.find(search.data);
+    response.json({ ...page, items: withImageUrls(page.items) });
   });
   app.get("/api/products/search", async (request, response) => {
     const search = parseProductSearch(request.query);
@@ -42,7 +58,8 @@ export function createApp(
         });
       return;
     }
-    response.json(await searchProducts(search.data));
+    const result = await searchProducts(search.data);
+    response.json({ ...result, items: withImageUrls(result.items) });
   });
 
   app.get("/api/products", async (_request, response) => {
@@ -54,6 +71,11 @@ export function createApp(
   if (options.ordersEnabled) {
     if (!options.accessTokenSecret) throw new Error("Orders require an access token secret");
     app.use(createOrdersRouter(pool, { accessTokenSecret: options.accessTokenSecret }));
+  }
+
+  if (options.imageAdmin) {
+    if (!options.accessTokenSecret) throw new Error("Image admin requires an access token secret");
+    app.use(createProductImagesRouter(options.imageAdmin, { accessTokenSecret: options.accessTokenSecret }));
   }
 
   app.use((_request, response) => {

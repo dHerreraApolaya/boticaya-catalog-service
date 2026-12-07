@@ -19,10 +19,18 @@ const environmentSchema = z
     PORT: portSchema.default(8081),
     BOTICAYA_ORDERS_ENABLED: booleanSchema.default(false),
     BOTICAYA_ACCESS_TOKEN_SECRET: z.string().min(32).optional(),
+    SUPABASE_URL: z.url().refine((value) => new URL(value).protocol === "https:").optional(),
+    SUPABASE_SERVICE_ROLE_KEY: z.string().min(20).optional(),
+    BOTICAYA_IMAGE_ADMIN_ENABLED: booleanSchema.default(false),
   })
   .superRefine((config, context) => {
     if (config.BOTICAYA_ORDERS_ENABLED && !config.BOTICAYA_ACCESS_TOKEN_SECRET) {
       context.addIssue({ code: "custom", path: ["BOTICAYA_ACCESS_TOKEN_SECRET"], message: "Required for orders" });
+    }
+    if (config.BOTICAYA_IMAGE_ADMIN_ENABLED) {
+      for (const field of ["BOTICAYA_ACCESS_TOKEN_SECRET", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"] as const) {
+        if (!config[field]) context.addIssue({ code: "custom", path: [field], message: "Required for image admin" });
+      }
     }
     if (config.BOTICAYA_DB_CA_FILE && config.BOTICAYA_DB_CA_PEM) {
       context.addIssue({ code: "custom", path: ["BOTICAYA_DB_CA_PEM"], message: "Choose one CA source" });

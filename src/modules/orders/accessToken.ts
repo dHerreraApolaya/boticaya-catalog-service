@@ -24,6 +24,7 @@ export function verifyAccessToken(
   token: string,
   secret: string,
   now: number = Date.now(),
+  requiredRole: 'customer' | 'administrator' = 'customer',
 ): Customer | null {
   if (token.length > 4096) return null;
   const parts = token.split('.');
@@ -37,7 +38,7 @@ export function verifyAccessToken(
     const claims = claimsSchema.safeParse(decode(payload));
     if (!claims.success) return null;
     const { sub, id, email, roles, exp } = claims.data;
-    if (sub !== id || exp * 1000 <= now || !roles.includes('customer')) return null;
+    if (sub !== id || exp * 1000 <= now || !roles.includes(requiredRole)) return null;
     return { id, email: email.toLowerCase() };
   } catch {
     return null;

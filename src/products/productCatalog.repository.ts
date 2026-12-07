@@ -39,7 +39,7 @@ export function buildProductCatalogQuery(search: ProductCatalogSearch) {
       JOIN public.categories c ON c.id=p.category_id
       LEFT JOIN public.brands b ON b.id=p.brand_id
       LEFT JOIN LATERAL (
-        SELECT jsonb_build_object('bucket',i.bucket,'storagePath',i.storage_path,'altText',i.alt_text) AS metadata
+        SELECT jsonb_build_object('bucket',i.bucket,'storagePath',i.storage_path,'altText',i.alt_text,'width',i.width,'height',i.height) AS metadata
         FROM public.product_images i WHERE i.product_id=p.id AND i.status='published'
         ORDER BY i.display_order,i.id LIMIT 1
       ) image ON true

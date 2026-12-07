@@ -13,7 +13,7 @@ export interface ProductSearchItem {
   inStock: boolean;
   requiresPrescription: boolean;
   isFeatured: boolean;
-  image: { bucket: string; storagePath: string; altText: string } | null;
+  image: { bucket: string; storagePath: string; altText: string; width?: number | null; height?: number | null; url?: string } | null;
 }
 export interface ProductSearchRepository {
   find(search: ProductSearch): Promise<ProductSearchItem[]>;

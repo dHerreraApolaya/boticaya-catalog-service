@@ -20,12 +20,14 @@
     "verify:database": "pnpm build && node --env-file-if-exists=.env scripts/verify-database.mjs",
     "import:catalog": "node --env-file-if-exists=.env scripts/import-catalog.mjs",
     "verify:catalog-reader": "pnpm build && node --env-file-if-exists=.env scripts/verify-catalog-reader.mjs",
-    "seed:demo-catalog": "node --env-file-if-exists=.env scripts/seed-demo-catalog.mjs"
+    "seed:demo-catalog": "node --env-file-if-exists=.env scripts/seed-demo-catalog.mjs",
+    "images:upload": "pnpm build && node --env-file-if-exists=.env scripts/upload-product-images.mjs"
   },
   "dependencies": {
     "@vercel/functions": "3.11.3",
     "express": "5.3.0",
     "pg": "8.23.1",
+    "sharp": "0.35.6",
     "zod": "4.6.7"
   },
   "devDependencies": {

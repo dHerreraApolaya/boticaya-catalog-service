@@ -1,6 +1,8 @@
 import { createApp } from './app.js';
 import { readConfig } from './config.js';
 import { createPool } from './database/pool.js';
+import { createProductImagesService } from './modules/productImages/productImages.service.js';
+import { createSupabaseImageStorage } from './modules/productImages/storage.js';
 
 const config = readConfig(process.env);
 const pool = createPool(config);
@@ -9,6 +11,14 @@ await pool.query('SELECT 1');
 const server = createApp(pool, {
   ordersEnabled: config.BOTICAYA_ORDERS_ENABLED,
   accessTokenSecret: config.BOTICAYA_ACCESS_TOKEN_SECRET,
+  imagesBaseUrl: config.SUPABASE_URL,
+  imageAdmin: config.BOTICAYA_IMAGE_ADMIN_ENABLED
+    ? createProductImagesService({
+        pool,
+        supabaseUrl: config.SUPABASE_URL!,
+        storage: createSupabaseImageStorage({ url: config.SUPABASE_URL!, serviceKey: config.SUPABASE_SERVICE_ROLE_KEY! }),
+      })
+    : undefined,
 }).listen(
   config.PORT,
   config.BOTICAYA_HOST,
