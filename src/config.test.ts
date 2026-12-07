@@ -60,6 +60,7 @@ describe("API configuration", () => {
         BOTICAYA_DB_NAME: "catalog",
         BOTICAYA_DB_SSL: "true",
         BOTICAYA_ORDERS_ENABLED: "true",
+        BOTICAYA_ACCESS_TOKEN_SECRET: "x".repeat(32),
       }),
     );
     expect(pool.options).toMatchObject({

@@ -6,12 +6,11 @@ import { parseProductCatalog } from "./products/productCatalog.schema.js";
 import { createPgProductCatalogRepository } from "./products/productCatalog.repository.js";
 import type { Pool } from "pg";
 import { getInventory, getProducts } from "./products/product.repository.js";
-import { idempotencyKeySchema, orderSchema } from "./orders/order.schema.js";
-import { OrderConflict, receiveOrder } from "./orders/order.repository.js";
+import { createOrdersRouter, orderErrorResponse } from "./modules/orders/orders.router.js";
 
 export function createApp(
   pool: Pool,
-  options: { ordersEnabled?: boolean } = {},
+  options: { ordersEnabled?: boolean; accessTokenSecret?: string } = {},
 ) {
   const app = express();
   app.disable("x-powered-by");
@@ -53,21 +52,8 @@ export function createApp(
     response.json(await getInventory(pool));
   });
   if (options.ordersEnabled) {
-    app.post("/api/orders", async (request, response) => {
-      const order = orderSchema.safeParse(request.body);
-      const key = idempotencyKeySchema.safeParse(
-        request.get("Idempotency-Key"),
-      );
-      if (!order.success || !key.success) {
-        response.status(400).json({
-          error: "invalid_order",
-          message: "Revisa los datos del pedido y su clave de idempotencia.",
-        });
-        return;
-      }
-      const result = await receiveOrder(pool, order.data, key.data);
-      response.status(result.replayed ? 200 : 201).json(result.order);
-    });
+    if (!options.accessTokenSecret) throw new Error("Orders require an access token secret");
+    app.use(createOrdersRouter(pool, { accessTokenSecret: options.accessTokenSecret }));
   }
 
   app.use((_request, response) => {
@@ -81,12 +67,9 @@ export function createApp(
     response,
     _next,
   ) => {
-    if (error instanceof OrderConflict) {
-      response.status(409).json({
-        error: error.code,
-        message:
-          "No se pudo recibir el pedido. Revisa el stock o la clave de idempotencia.",
-      });
+    const orderError = orderErrorResponse(error);
+    if (orderError) {
+      response.status(orderError.status).json(orderError.body);
       return;
     }
     const status =

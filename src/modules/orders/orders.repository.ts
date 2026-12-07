@@ -1,0 +1,295 @@
+import { createHash } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import type { Customer } from './accessToken.js';
+import type { CartInput, CheckoutInput } from './orders.schema.js';
+
+export type OrderErrorCode =
+  | 'empty_cart'
+  | 'unknown_product'
+  | 'prescription_required'
+  | 'insufficient_stock'
+  | 'pickup_point_unavailable'
+  | 'idempotency_conflict';
+
+export class OrderError extends Error {
+  constructor(
+    public readonly code: OrderErrorCode,
+    public readonly productId?: string,
+  ) {
+    super(code);
+  }
+}
+
+const STOCK_ERRORS = new Set<OrderErrorCode>([
+  'unknown_product',
+  'prescription_required',
+  'insufficient_stock',
+]);
+
+export interface CartLine {
+  productId: string;
+  quantity: number;
+  sku: string | null;
+  name: string | null;
+  presentation: string | null;
+  priceInCents: number | null;
+  availableQuantity: number;
+  requiresPrescription: boolean;
+  available: boolean;
+}
+
+export interface PickupPoint {
+  id: string;
+  name: string;
+  address: string;
+  district: string;
+  schedule: string;
+}
+
+export interface OrderView {
+  id: string;
+  status: string;
+  createdAt: string;
+  contact: { fullName: string; email: string; phone: string };
+  subtotalInCents: number;
+  deliveryFeeInCents: number;
+  totalInCents: number;
+  items: { productId: string; sku: string; name: string; quantity: number; unitPriceInCents: number }[];
+  fulfillment: { method: 'pickup'; status: string; pickupPoint: PickupPoint };
+  payment: { method: 'cash'; status: string; amountInCents: number };
+}
+
+async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL lock_timeout = '5s'");
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+const CART_LINES = `
+  SELECT ci.product_id AS "productId", ci.quantity,
+         p.sku, p.name, p.presentation, p.price_in_cents AS "priceInCents",
+         COALESCE(p.available_quantity, 0) AS "availableQuantity",
+         COALESCE(p.requires_prescription, false) AS "requiresPrescription",
+         (p.id IS NOT NULL) AS available
+  FROM orders.cart_items ci
+  LEFT JOIN public.products p ON p.id = ci.product_id
+  WHERE ci.cart_id = $1
+  ORDER BY ci.line_id`;
+
+export function createOrdersRepository(pool: Pool) {
+  async function readCart(db: Pool | PoolClient, cartId: string | undefined) {
+    if (!cartId) return { items: [] as CartLine[] };
+    const lines = await db.query<CartLine>(CART_LINES, [cartId]);
+    return { items: lines.rows };
+  }
+
+  async function activeCartId(db: Pool | PoolClient, customerId: string, lock = false) {
+    const result = await db.query<{ id: string }>(
+      `SELECT id FROM orders.carts WHERE customer_id = $1 AND status = 'active'${lock ? ' FOR UPDATE' : ''}`,
+      [customerId],
+    );
+    return result.rows[0]?.id;
+  }
+
+  async function readOrder(db: Pool | PoolClient, customerId: string, orderId: string) {
+    const order = await db.query(
+      `SELECT o.id, o.status, o.created_at AS "createdAt", o.contact_name, o.contact_email,
+              o.contact_phone, o.subtotal_cents, o.delivery_fee_cents, o.total_cents,
+              f.status AS fulfillment_status, pp.id AS pickup_id, pp.name AS pickup_name,
+              pp.address AS pickup_address, pp.district AS pickup_district,
+              pp.schedule AS pickup_schedule, pay.status AS payment_status,
+              pay.amount_cents AS payment_amount
+       FROM orders.orders o
+       JOIN orders.fulfillments f ON f.order_id = o.id
+       JOIN orders.pickup_points pp ON pp.id = f.warehouse_id
+       JOIN orders.payments pay ON pay.order_id = o.id AND pay.status IN ('pending', 'paid')
+       WHERE o.id = $1 AND o.customer_id = $2`,
+      [orderId, customerId],
+    );
+    const row = order.rows[0];
+    if (!row) return null;
+    const items = await db.query(
+      `SELECT product_id AS "productId", sku, product_name AS name, quantity,
+              unit_price_cents::int AS "unitPriceInCents"
+       FROM orders.order_items WHERE order_id = $1 ORDER BY line_id`,
+      [orderId],
+    );
+    const view: OrderView = {
+      id: row.id,
+      status: row.status,
+      createdAt: new Date(row.createdAt).toISOString(),
+      contact: { fullName: row.contact_name, email: row.contact_email, phone: row.contact_phone },
+      subtotalInCents: Number(row.subtotal_cents),
+      deliveryFeeInCents: Number(row.delivery_fee_cents),
+      totalInCents: Number(row.total_cents),
+      items: items.rows,
+      fulfillment: {
+        method: 'pickup',
+        status: row.fulfillment_status,
+        pickupPoint: {
+          id: row.pickup_id,
+          name: row.pickup_name,
+          address: row.pickup_address,
+          district: row.pickup_district,
+          schedule: row.pickup_schedule,
+        },
+      },
+      payment: { method: 'cash', status: row.payment_status, amountInCents: Number(row.payment_amount) },
+    };
+    return view;
+  }
+
+  return {
+    async pickupPoints(): Promise<PickupPoint[]> {
+      const result = await pool.query<PickupPoint>(
+        `SELECT id, name, address, district, schedule FROM orders.pickup_points
+         WHERE active ORDER BY name`,
+      );
+      return result.rows;
+    },
+
+    async cart(customer: Customer) {
+      return readCart(pool, await activeCartId(pool, customer.id));
+    },
+
+    async replaceCart(customer: Customer, input: CartInput) {
+      return transaction(pool, async (client) => {
+        await client.query(
+          `INSERT INTO orders.carts (customer_id) VALUES ($1)
+           ON CONFLICT (customer_id) WHERE status = 'active' AND customer_id IS NOT NULL DO NOTHING`,
+          [customer.id],
+        );
+        const cartId = await activeCartId(client, customer.id, true);
+        if (!cartId) throw new Error('Active cart missing after upsert');
+        const ids = input.items.map((item) => item.productId);
+        if (ids.length) {
+          const known = await client.query<{ id: string }>(
+            'SELECT id FROM public.products WHERE id = ANY($1::text[])',
+            [ids],
+          );
+          const visible = new Set(known.rows.map((row) => row.id));
+          const missing = ids.find((id) => !visible.has(id));
+          if (missing) throw new OrderError('unknown_product', missing);
+        }
+        await client.query(
+          'DELETE FROM orders.cart_items WHERE cart_id = $1 AND NOT (product_id = ANY($2::text[]))',
+          [cartId, ids],
+        );
+        for (const item of input.items) {
+          await client.query(
+            `INSERT INTO orders.cart_items (cart_id, product_id, quantity) VALUES ($1, $2, $3)
+             ON CONFLICT (cart_id, product_id) DO UPDATE SET quantity = EXCLUDED.quantity`,
+            [cartId, item.productId, item.quantity],
+          );
+        }
+        await client.query('UPDATE orders.carts SET updated_at = now() WHERE id = $1', [cartId]);
+        return readCart(client, cartId);
+      });
+    },
+
+    async createOrder(customer: Customer, input: CheckoutInput, idempotencyKey: string) {
+      const requestHash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      return transaction(pool, async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+          `${customer.id}:${idempotencyKey}`,
+        ]);
+        const previous = await client.query<{ id: string; request_hash: string }>(
+          'SELECT id, request_hash FROM orders.orders WHERE customer_id = $1 AND idempotency_key = $2',
+          [customer.id, idempotencyKey],
+        );
+        if (previous.rows[0]) {
+          if (previous.rows[0].request_hash !== requestHash) throw new OrderError('idempotency_conflict');
+          return { order: (await readOrder(client, customer.id, previous.rows[0].id))!, replayed: true };
+        }
+
+        const cartId = await activeCartId(client, customer.id, true);
+        const lines = cartId
+          ? (
+              await client.query<{ product_id: string; quantity: number }>(
+                'SELECT product_id, quantity FROM orders.cart_items WHERE cart_id = $1 ORDER BY product_id',
+                [cartId],
+              )
+            ).rows
+          : [];
+        if (!cartId || !lines.length) throw new OrderError('empty_cart');
+
+        const pickup = await client.query(
+          'SELECT id FROM orders.pickup_points WHERE id = $1 AND active',
+          [input.fulfillment.pickupPointId],
+        );
+        if (!pickup.rows[0]) throw new OrderError('pickup_point_unavailable');
+
+        let reserved;
+        try {
+          reserved = await client.query<{ id: string; sku: string; name: string; price_in_cents: number }>(
+            'SELECT * FROM inventory.reserve_catalog_stock($1::text[], $2::int[])',
+            [lines.map((line) => line.product_id), lines.map((line) => line.quantity)],
+          );
+        } catch (error) {
+          const failure = error as { code?: string; message?: string; detail?: string };
+          if (failure.code === 'P0001' && STOCK_ERRORS.has(failure.message as OrderErrorCode))
+            throw new OrderError(failure.message as OrderErrorCode, failure.detail);
+          throw error;
+        }
+        const prices = new Map(reserved.rows.map((row) => [row.id, row]));
+        const items = lines.map((line) => {
+          const product = prices.get(line.product_id)!;
+          return { ...line, sku: product.sku, name: product.name, price: product.price_in_cents };
+        });
+        const subtotal = items.reduce((total, item) => total + item.price * item.quantity, 0);
+
+        const created = await client.query<{ id: string }>(
+          `INSERT INTO orders.orders (cart_id, customer_id, status, contact_name, contact_email,
+             contact_phone, subtotal_cents, delivery_fee_cents, total_cents, idempotency_key, request_hash)
+           VALUES ($1, $2, 'pending_confirmation', $3, $4, $5, $6, 0, $6, $7, $8) RETURNING id`,
+          [cartId, customer.id, input.contact.fullName, customer.email, input.contact.phone, subtotal,
+            idempotencyKey, requestHash],
+        );
+        const orderId = created.rows[0]!.id;
+        for (const item of items) {
+          await client.query(
+            `INSERT INTO orders.order_items (order_id, product_id, sku, product_name, quantity, unit_price_cents)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [orderId, item.product_id, item.sku, item.name, item.quantity, item.price],
+          );
+        }
+        await client.query(
+          `INSERT INTO orders.fulfillments (order_id, warehouse_id, method) VALUES ($1, $2, 'pickup')`,
+          [orderId, input.fulfillment.pickupPointId],
+        );
+        await client.query(
+          `INSERT INTO orders.payments (order_id, fulfillment_method, method, amount_cents)
+           VALUES ($1, 'pickup', 'cash', $2)`,
+          [orderId, subtotal],
+        );
+        await client.query("UPDATE orders.carts SET status = 'converted', updated_at = now() WHERE id = $1", [
+          cartId,
+        ]);
+        return { order: (await readOrder(client, customer.id, orderId))!, replayed: false };
+      });
+    },
+
+    order: (customer: Customer, orderId: string) => readOrder(pool, customer.id, orderId),
+
+    async orders(customer: Customer) {
+      const result = await pool.query(
+        `SELECT id, status, created_at AS "createdAt", total_cents::int AS "totalInCents"
+         FROM orders.orders WHERE customer_id = $1 ORDER BY created_at DESC LIMIT 20`,
+        [customer.id],
+      );
+      return result.rows;
+    },
+  };
+}
+
+export type OrdersRepository = ReturnType<typeof createOrdersRepository>;

@@ -18,8 +18,12 @@ const environmentSchema = z
     BOTICAYA_HOST: z.string().min(1).default("127.0.0.1"),
     PORT: portSchema.default(8081),
     BOTICAYA_ORDERS_ENABLED: booleanSchema.default(false),
+    BOTICAYA_ACCESS_TOKEN_SECRET: z.string().min(32).optional(),
   })
   .superRefine((config, context) => {
+    if (config.BOTICAYA_ORDERS_ENABLED && !config.BOTICAYA_ACCESS_TOKEN_SECRET) {
+      context.addIssue({ code: "custom", path: ["BOTICAYA_ACCESS_TOKEN_SECRET"], message: "Required for orders" });
+    }
     if (config.BOTICAYA_DB_CA_FILE && config.BOTICAYA_DB_CA_PEM) {
       context.addIssue({ code: "custom", path: ["BOTICAYA_DB_CA_PEM"], message: "Choose one CA source" });
     }
