@@ -70,7 +70,7 @@ export function createApp(
   });
   if (options.ordersEnabled) {
     if (!options.accessTokenSecret) throw new Error("Orders require an access token secret");
-    app.use(createOrdersRouter(pool, { accessTokenSecret: options.accessTokenSecret }));
+    app.use(createOrdersRouter(pool, { accessTokenSecret: options.accessTokenSecret, imagesBaseUrl: options.imagesBaseUrl }));
   }
 
   if (options.imageAdmin) {

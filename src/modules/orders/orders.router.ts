@@ -1,7 +1,7 @@
 import { Router, type Request, type RequestHandler, type Response } from 'express';
 import type { Pool } from 'pg';
 import { verifyAccessToken, type Customer } from './accessToken.js';
-import { createOrdersRepository, OrderError, type OrderErrorCode } from './orders.repository.js';
+import { createOrdersRepository, OrderError, type CartLine, type OrderErrorCode } from './orders.repository.js';
 import { cartSchema, checkoutSchema, idempotencyKeySchema, orderIdSchema } from './orders.schema.js';
 
 const MESSAGES: Record<OrderErrorCode, string> = {
@@ -19,8 +19,21 @@ type Authenticated = Request & { customer?: Customer };
  * Orders module. Self-contained (no imports from other catalog modules) so it can move
  * to its own service later; it only shares the pg pool and the Identity access token.
  */
-export function createOrdersRouter(pool: Pool, options: { accessTokenSecret: string }) {
+export function createOrdersRouter(
+  pool: Pool,
+  options: { accessTokenSecret: string; imagesBaseUrl?: string },
+) {
   const repository = createOrdersRepository(pool);
+  const imageBase = options.imagesBaseUrl
+    ? `${options.imagesBaseUrl.replace(/\/$/, '')}/storage/v1/object/public/product-images/`
+    : null;
+  const withImages = (cart: { items: CartLine[] }) => ({
+    items: cart.items.map(({ imagePath, ...line }) => ({
+      ...line,
+      imageUrl:
+        imageBase && imagePath ? imageBase + imagePath.split('/').map(encodeURIComponent).join('/') : null,
+    })),
+  });
   const router = Router();
 
   const authenticate: RequestHandler = (request: Authenticated, response, next) => {
@@ -50,12 +63,12 @@ export function createOrdersRouter(pool: Pool, options: { accessTokenSecret: str
   router.use(['/api/cart', '/api/orders'], noStore, authenticate);
 
   router.get('/api/cart', async (request, response) => {
-    response.json(await repository.cart(customerOf(request)));
+    response.json(withImages(await repository.cart(customerOf(request))));
   });
   router.put('/api/cart', async (request, response) => {
     const cart = cartSchema.safeParse(request.body);
     if (!cart.success) return void invalid(response);
-    response.json(await repository.replaceCart(customerOf(request), cart.data));
+    response.json(withImages(await repository.replaceCart(customerOf(request), cart.data)));
   });
 
   router.get('/api/orders', async (request, response) => {

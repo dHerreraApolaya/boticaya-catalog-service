@@ -36,6 +36,8 @@ export interface CartLine {
   availableQuantity: number;
   requiresPrescription: boolean;
   available: boolean;
+  /** Storage path of the first published photo (bucket product-images), if any. */
+  imagePath: string | null;
 }
 
 export interface PickupPoint {
@@ -82,9 +84,14 @@ const CART_LINES = `
          p.sku, p.name, p.presentation, p.price_in_cents AS "priceInCents",
          COALESCE(p.available_quantity, 0) AS "availableQuantity",
          COALESCE(p.requires_prescription, false) AS "requiresPrescription",
-         (p.id IS NOT NULL) AS available
+         (p.id IS NOT NULL) AS available, img.storage_path AS "imagePath"
   FROM orders.cart_items ci
   LEFT JOIN public.products p ON p.id = ci.product_id
+  LEFT JOIN LATERAL (
+    SELECT i.storage_path FROM public.product_images i
+    WHERE i.product_id = p.id AND i.status = 'published' AND i.bucket = 'product-images'
+    ORDER BY i.display_order, i.id LIMIT 1
+  ) img ON true
   WHERE ci.cart_id = $1
   ORDER BY ci.line_id`;
 
