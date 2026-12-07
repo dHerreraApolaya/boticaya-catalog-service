@@ -85,7 +85,8 @@ export function createApp(
         });
       return;
     }
-    console.error("API database operation failed");
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "unknown";
+    console.error("API database operation failed", { code });
     response
       .status(503)
       .json({

@@ -62,7 +62,9 @@ export interface OrderView {
 async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    // The service role defaults to read-only (catalog reads); only this module opens writes,
+    // and its grants limit them to orders.* plus the stock reservation function.
+    await client.query('BEGIN READ WRITE');
     await client.query("SET LOCAL lock_timeout = '5s'");
     const result = await work(client);
     await client.query('COMMIT');
@@ -250,8 +252,8 @@ export function createOrdersRepository(pool: Pool) {
 
         const created = await client.query<{ id: string }>(
           `INSERT INTO orders.orders (cart_id, customer_id, status, contact_name, contact_email,
-             contact_phone, subtotal_cents, delivery_fee_cents, total_cents, idempotency_key, request_hash)
-           VALUES ($1, $2, 'pending_confirmation', $3, $4, $5, $6, 0, $6, $7, $8) RETURNING id`,
+             contact_phone, subtotal_cents, delivery_fee_cents, idempotency_key, request_hash)
+           VALUES ($1, $2, 'pending_confirmation', $3, $4, $5, $6, 0, $7, $8) RETURNING id`,
           [cartId, customer.id, input.contact.fullName, customer.email, input.contact.phone, subtotal,
             idempotencyKey, requestHash],
         );
