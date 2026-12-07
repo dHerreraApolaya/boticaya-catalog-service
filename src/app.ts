@@ -9,7 +9,7 @@ import { getInventory, getProducts } from "./products/product.repository.js";
 import { createOrdersRouter, orderErrorResponse } from "./modules/orders/orders.router.js";
 import { createProductImagesRouter } from "./modules/productImages/productImages.router.js";
 import type { ProductImagesService } from "./modules/productImages/productImages.service.js";
-import { publicImageUrl } from "./modules/productImages/storage.js";
+import { PRODUCT_IMAGES_BUCKET, categoryImagePath, publicImageUrl } from "./modules/productImages/storage.js";
 
 export function createApp(
   pool: Pool,
@@ -29,12 +29,26 @@ export function createApp(
     createPgProductSearchRepository(pool),
   );
   const catalog = createPgProductCatalogRepository(pool);
-  const withImageUrls = <T extends { image: { bucket: string; storagePath: string } | null }>(items: T[]) =>
-    items.map((item) =>
-      item.image && options.imagesBaseUrl
-        ? { ...item, image: { ...item.image, url: publicImageUrl(options.imagesBaseUrl, item.image.bucket, item.image.storagePath) } }
-        : item,
-    );
+  // Products without their own photo get their category's reference photo (flagged so
+  // the UI can label it); the client shows its icon if that file does not exist yet.
+  const withImageUrls = <
+    T extends { categorySlug?: string; image: { bucket: string; storagePath: string } | null },
+  >(items: T[]) =>
+    items.map((item) => {
+      const base = options.imagesBaseUrl;
+      if (!base) return item;
+      if (item.image)
+        return { ...item, image: { ...item.image, url: publicImageUrl(base, item.image.bucket, item.image.storagePath) } };
+      if (!item.categorySlug || !/^[a-z0-9-]{1,100}$/.test(item.categorySlug)) return item;
+      const storagePath = categoryImagePath(item.categorySlug);
+      return {
+        ...item,
+        image: {
+          bucket: PRODUCT_IMAGES_BUCKET, storagePath, altText: "", reference: true,
+          url: publicImageUrl(base, PRODUCT_IMAGES_BUCKET, storagePath),
+        },
+      };
+    });
   app.get("/api/categories", async (_request, response) => {
     response.json(await catalog.categories());
   });

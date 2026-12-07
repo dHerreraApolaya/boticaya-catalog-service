@@ -5,6 +5,7 @@ export interface ProductSearchItem {
   sku: string;
   name: string;
   category: string;
+  categorySlug?: string;
   brand: string;
   presentation: string;
   priceInCents: number;
@@ -13,7 +14,7 @@ export interface ProductSearchItem {
   inStock: boolean;
   requiresPrescription: boolean;
   isFeatured: boolean;
-  image: { bucket: string; storagePath: string; altText: string; width?: number | null; height?: number | null; url?: string } | null;
+  image: { bucket: string; storagePath: string; altText: string; width?: number | null; height?: number | null; url?: string; reference?: boolean } | null;
 }
 export interface ProductSearchRepository {
   find(search: ProductSearch): Promise<ProductSearchItem[]>;

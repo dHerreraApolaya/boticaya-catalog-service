@@ -59,7 +59,7 @@ export function buildProductSearchQuery(
   return {
     text: `WITH matching AS ${search.q ? "MATERIALIZED" : "NOT MATERIALIZED"} (${candidates}
     ), page AS (SELECT id FROM matching ORDER BY id LIMIT ${limit})
-    SELECT p.id,p.sku,p.name,c.name AS category,coalesce(b.name,'') AS brand,p.presentation,
+    SELECT p.id,p.sku,p.name,c.name AS category,c.slug AS "categorySlug",coalesce(b.name,'') AS brand,p.presentation,
       p.price_in_cents AS "priceInCents",p.currency,p.available_quantity AS "availableQuantity",
       p.available_quantity>0 AS "inStock",p.requires_prescription AS "requiresPrescription",p.is_featured AS "isFeatured",
       image.metadata AS image

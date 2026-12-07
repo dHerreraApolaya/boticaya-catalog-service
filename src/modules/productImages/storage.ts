@@ -1,7 +1,9 @@
 export const PRODUCT_IMAGES_BUCKET = 'product-images';
 
+export const categoryImagePath = (slug: string) => `categories/${slug}.webp`;
+
 export interface ImageStorage {
-  upload(path: string, data: Buffer, contentType: string): Promise<void>;
+  upload(path: string, data: Buffer, contentType: string, options?: { replace?: boolean; cacheSeconds?: number }): Promise<void>;
   remove(path: string): Promise<void>;
 }
 
@@ -21,10 +23,10 @@ export function createSupabaseImageStorage(options: {
     return `${base}/${path}`;
   };
   return {
-    async upload(path, data, contentType) {
+    async upload(path, data, contentType, uploadOptions) {
       const response = await fetcher(target(path), {
         method: 'POST',
-        headers: { ...headers, 'Content-Type': contentType, 'Cache-Control': 'max-age=31536000', 'x-upsert': 'false' },
+        headers: { ...headers, 'Content-Type': contentType, 'Cache-Control': `max-age=${uploadOptions?.cacheSeconds ?? 31536000}`, 'x-upsert': uploadOptions?.replace ? 'true' : 'false' },
         body: new Uint8Array(data),
         signal: AbortSignal.timeout(20000),
       });

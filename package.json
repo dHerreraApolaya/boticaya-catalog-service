@@ -21,7 +21,8 @@
     "import:catalog": "node --env-file-if-exists=.env scripts/import-catalog.mjs",
     "verify:catalog-reader": "pnpm build && node --env-file-if-exists=.env scripts/verify-catalog-reader.mjs",
     "seed:demo-catalog": "node --env-file-if-exists=.env scripts/seed-demo-catalog.mjs",
-    "images:upload": "pnpm build && node --env-file-if-exists=.env scripts/upload-product-images.mjs"
+    "images:upload": "pnpm build && node --env-file-if-exists=.env scripts/upload-product-images.mjs",
+    "images:categories": "pnpm build && node --env-file-if-exists=.env scripts/upload-category-images.mjs"
   },
   "dependencies": {
     "@vercel/functions": "3.11.3",
