@@ -1,10 +1,12 @@
--- Home delivery with cash on delivery (BK-21). Districts and fees live in the database.
+-- Home delivery with cash on delivery (BK-21). Districts, fees and the minimum order
+-- (S/ 5 by default, subtotal before the fee) live in the database. Applied to dev Supabase on 2026-12-07.
 BEGIN;
 
 CREATE TABLE orders.delivery_zones (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     district TEXT NOT NULL UNIQUE CHECK (length(trim(district)) BETWEEN 1 AND 100),
     fee_cents INTEGER NOT NULL CHECK (fee_cents BETWEEN 0 AND 100000),
+    min_order_cents INTEGER NOT NULL DEFAULT 500 CHECK (min_order_cents BETWEEN 0 AND 10000000),
     dispatch_point_id UUID NOT NULL REFERENCES orders.pickup_points(id),
     active BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()

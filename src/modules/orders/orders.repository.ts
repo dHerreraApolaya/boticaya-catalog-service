@@ -10,6 +10,7 @@ export type OrderErrorCode =
   | 'insufficient_stock'
   | 'pickup_point_unavailable'
   | 'delivery_zone_unavailable'
+  | 'below_delivery_minimum'
   | 'idempotency_conflict';
 
 export class OrderError extends Error {
@@ -67,6 +68,7 @@ export interface DeliveryZone {
   id: string;
   district: string;
   feeInCents: number;
+  minOrderInCents: number;
 }
 
 export type FulfillmentView =
@@ -233,24 +235,34 @@ export function createOrdersRepository(pool: Pool) {
         if (!cartId || !lines.length) throw new OrderError('empty_cart');
 
         const fulfillment = input.fulfillment;
-        let dispatch: { pointId: string; feeInCents: number; district: string | null };
+        let dispatch: { pointId: string; feeInCents: number; minOrderInCents: number; district: string | null };
         if (fulfillment.type === 'pickup') {
           const pickup = await client.query<{ id: string }>(
             'SELECT id FROM orders.pickup_points WHERE id = $1 AND active',
             [fulfillment.pickupPointId],
           );
           if (!pickup.rows[0]) throw new OrderError('pickup_point_unavailable');
-          dispatch = { pointId: pickup.rows[0].id, feeInCents: 0, district: null };
+          dispatch = { pointId: pickup.rows[0].id, feeInCents: 0, minOrderInCents: 0, district: null };
         } else {
-          const zone = await client.query<{ dispatch_point_id: string; fee_cents: number; district: string }>(
-            `SELECT z.dispatch_point_id, z.fee_cents, z.district FROM orders.delivery_zones z
+          const zone = await client.query<{
+            dispatch_point_id: string;
+            fee_cents: number;
+            min_order_cents: number;
+            district: string;
+          }>(
+            `SELECT z.dispatch_point_id, z.fee_cents, z.min_order_cents, z.district FROM orders.delivery_zones z
              JOIN orders.pickup_points pp ON pp.id = z.dispatch_point_id AND pp.active
              WHERE z.id = $1 AND z.active`,
             [fulfillment.zoneId],
           );
           const row = zone.rows[0];
           if (!row) throw new OrderError('delivery_zone_unavailable');
-          dispatch = { pointId: row.dispatch_point_id, feeInCents: Number(row.fee_cents), district: row.district };
+          dispatch = {
+            pointId: row.dispatch_point_id,
+            feeInCents: Number(row.fee_cents),
+            minOrderInCents: Number(row.min_order_cents),
+            district: row.district,
+          };
         }
 
         let reserved;
@@ -271,6 +283,7 @@ export function createOrdersRepository(pool: Pool) {
           return { ...line, sku: product.sku, name: product.name, price: product.price_in_cents };
         });
         const subtotal = items.reduce((total, item) => total + item.price * item.quantity, 0);
+        if (subtotal < dispatch.minOrderInCents) throw new OrderError('below_delivery_minimum');
 
         const created = await client.query<{ id: string }>(
           `INSERT INTO orders.orders (cart_id, customer_id, status, contact_name, contact_email,
@@ -318,7 +331,8 @@ export function createOrdersRepository(pool: Pool) {
 
     async deliveryZones(): Promise<DeliveryZone[]> {
       const result = await pool.query<DeliveryZone>(
-        `SELECT z.id, z.district, z.fee_cents AS "feeInCents" FROM orders.delivery_zones z
+        `SELECT z.id, z.district, z.fee_cents AS "feeInCents", z.min_order_cents AS "minOrderInCents"
+         FROM orders.delivery_zones z
          JOIN orders.pickup_points pp ON pp.id = z.dispatch_point_id AND pp.active
          WHERE z.active ORDER BY z.district`,
       );

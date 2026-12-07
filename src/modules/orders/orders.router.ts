@@ -36,6 +36,7 @@ const MESSAGES: Record<OrderErrorCode, string> = {
   insufficient_stock: 'No hay stock suficiente para uno de los productos.',
   pickup_point_unavailable: 'El local de recojo elegido no está disponible.',
   delivery_zone_unavailable: 'Por ahora no hacemos delivery a ese distrito.',
+  below_delivery_minimum: 'El pedido mínimo para delivery no se alcanza. Agrega productos o elige recojo en botica.',
   idempotency_conflict: 'Este pedido ya se envió con otros datos. Recarga la página e inténtalo de nuevo.',
 };
 
