@@ -6,12 +6,23 @@ import { parseProductCatalog } from "./products/productCatalog.schema.js";
 import { createPgProductCatalogRepository } from "./products/productCatalog.repository.js";
 import type { Pool } from "pg";
 import { getInventory, getProducts } from "./products/product.repository.js";
-import { idempotencyKeySchema, orderSchema } from "./orders/order.schema.js";
-import { OrderConflict, receiveOrder } from "./orders/order.repository.js";
+import type { ImageStorage } from "./modules/productImages/storage.js";
+import { createOrdersRouter, orderErrorResponse } from "./modules/orders/orders.router.js";
+import { createProductImagesRouter } from "./modules/productImages/productImages.router.js";
+import type { ProductImagesService } from "./modules/productImages/productImages.service.js";
+import { PRODUCT_IMAGES_BUCKET, categoryImagePath, publicImageUrl } from "./modules/productImages/storage.js";
 
 export function createApp(
   pool: Pool,
-  options: { ordersEnabled?: boolean } = {},
+  options: {
+    ordersEnabled?: boolean;
+    accessTokenSecret?: string;
+    /** Public Supabase project URL; product images are served from its public bucket. */
+    imagesBaseUrl?: string;
+    imageAdmin?: ProductImagesService;
+    /** Private bucket for prescription photos; without it prescription orders cannot be placed. */
+    prescriptionStorage?: ImageStorage;
+  } = {},
 ) {
   const app = express();
   app.disable("x-powered-by");
@@ -21,6 +32,26 @@ export function createApp(
     createPgProductSearchRepository(pool),
   );
   const catalog = createPgProductCatalogRepository(pool);
+  // Products without their own photo get their category's reference photo (flagged so
+  // the UI can label it); the client shows its icon if that file does not exist yet.
+  const withImageUrls = <
+    T extends { categorySlug?: string; image: { bucket: string; storagePath: string } | null },
+  >(items: T[]) =>
+    items.map((item) => {
+      const base = options.imagesBaseUrl;
+      if (!base) return item;
+      if (item.image)
+        return { ...item, image: { ...item.image, url: publicImageUrl(base, item.image.bucket, item.image.storagePath) } };
+      if (!item.categorySlug || !/^[a-z0-9-]{1,100}$/.test(item.categorySlug)) return item;
+      const storagePath = categoryImagePath(item.categorySlug);
+      return {
+        ...item,
+        image: {
+          bucket: PRODUCT_IMAGES_BUCKET, storagePath, altText: "", reference: true,
+          url: publicImageUrl(base, PRODUCT_IMAGES_BUCKET, storagePath),
+        },
+      };
+    });
   app.get("/api/categories", async (_request, response) => {
     response.json(await catalog.categories());
   });
@@ -30,7 +61,8 @@ export function createApp(
       response.status(400).json({ error: "invalid_search",message: "Revisa los parámetros de búsqueda." });
       return;
     }
-    response.json(await catalog.find(search.data));
+    const page = await catalog.find(search.data);
+    response.json({ ...page, items: withImageUrls(page.items) });
   });
   app.get("/api/products/search", async (request, response) => {
     const search = parseProductSearch(request.query);
@@ -43,7 +75,8 @@ export function createApp(
         });
       return;
     }
-    response.json(await searchProducts(search.data));
+    const result = await searchProducts(search.data);
+    response.json({ ...result, items: withImageUrls(result.items) });
   });
 
   app.get("/api/products", async (_request, response) => {
@@ -53,21 +86,19 @@ export function createApp(
     response.json(await getInventory(pool));
   });
   if (options.ordersEnabled) {
-    app.post("/api/orders", async (request, response) => {
-      const order = orderSchema.safeParse(request.body);
-      const key = idempotencyKeySchema.safeParse(
-        request.get("Idempotency-Key"),
-      );
-      if (!order.success || !key.success) {
-        response.status(400).json({
-          error: "invalid_order",
-          message: "Revisa los datos del pedido y su clave de idempotencia.",
-        });
-        return;
-      }
-      const result = await receiveOrder(pool, order.data, key.data);
-      response.status(result.replayed ? 200 : 201).json(result.order);
-    });
+    if (!options.accessTokenSecret) throw new Error("Orders require an access token secret");
+    app.use(
+      createOrdersRouter(pool, {
+        accessTokenSecret: options.accessTokenSecret,
+        imagesBaseUrl: options.imagesBaseUrl,
+        prescriptionStorage: options.prescriptionStorage,
+      }),
+    );
+  }
+
+  if (options.imageAdmin) {
+    if (!options.accessTokenSecret) throw new Error("Image admin requires an access token secret");
+    app.use(createProductImagesRouter(options.imageAdmin, { accessTokenSecret: options.accessTokenSecret }));
   }
 
   app.use((_request, response) => {
@@ -81,12 +112,9 @@ export function createApp(
     response,
     _next,
   ) => {
-    if (error instanceof OrderConflict) {
-      response.status(409).json({
-        error: error.code,
-        message:
-          "No se pudo recibir el pedido. Revisa el stock o la clave de idempotencia.",
-      });
+    const orderError = orderErrorResponse(error);
+    if (orderError) {
+      response.status(orderError.status).json(orderError.body);
       return;
     }
     const status =
@@ -102,7 +130,8 @@ export function createApp(
         });
       return;
     }
-    console.error("API database operation failed");
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "unknown";
+    console.error("API database operation failed", { code });
     response
       .status(503)
       .json({

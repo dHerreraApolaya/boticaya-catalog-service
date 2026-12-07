@@ -30,7 +30,7 @@ export function buildProductCatalogQuery(search: ProductCatalogSearch) {
     ), totals AS (SELECT count(*)::int AS total FROM matching),
     page_ids AS (SELECT id FROM matching ORDER BY id LIMIT $5 OFFSET $6),
     page_items AS (
-      SELECT p.id,p.sku,p.name,c.name AS category,p.category_id AS "categoryId",
+      SELECT p.id,p.sku,p.name,c.name AS category,c.slug AS "categorySlug",p.category_id AS "categoryId",
         coalesce(b.name,'') AS brand,p.brand_id AS "brandId",p.presentation,
         p.price_in_cents AS "priceInCents",p.currency,p.available_quantity AS "availableQuantity",
         p.available_quantity>0 AS "inStock",p.requires_prescription AS "requiresPrescription",
@@ -39,7 +39,7 @@ export function buildProductCatalogQuery(search: ProductCatalogSearch) {
       JOIN public.categories c ON c.id=p.category_id
       LEFT JOIN public.brands b ON b.id=p.brand_id
       LEFT JOIN LATERAL (
-        SELECT jsonb_build_object('bucket',i.bucket,'storagePath',i.storage_path,'altText',i.alt_text) AS metadata
+        SELECT jsonb_build_object('bucket',i.bucket,'storagePath',i.storage_path,'altText',i.alt_text,'width',i.width,'height',i.height) AS metadata
         FROM public.product_images i WHERE i.product_id=p.id AND i.status='published'
         ORDER BY i.display_order,i.id LIMIT 1
       ) image ON true

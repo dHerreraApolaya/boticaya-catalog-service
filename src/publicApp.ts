@@ -7,6 +7,7 @@ const paths = new Set(["/api/categories", "/api/products/catalog", "/api/product
 export function createPublicCatalogApp(pool: Pool, options: {
   allowedOrigin: string;
   verifyReader: () => Promise<void>;
+  imagesBaseUrl?: string;
 }) {
   const origin = new URL(options.allowedOrigin);
   if (origin.protocol !== "https:" || origin.origin !== options.allowedOrigin) {
@@ -57,6 +58,6 @@ export function createPublicCatalogApp(pool: Pool, options: {
       response.status(503).json({ error: "service_unavailable", message: "Servicio temporalmente no disponible." });
     }
   });
-  app.use(createApp(pool, { ordersEnabled: false }));
+  app.use(createApp(pool, { ordersEnabled: false, imagesBaseUrl: options.imagesBaseUrl }));
   return app;
 }

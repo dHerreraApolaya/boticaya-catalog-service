@@ -17,17 +17,18 @@
     "test:coverage": "vitest run --coverage --config vitest.coverage.config.ts",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "verify:catalog": "node --env-file-if-exists=.env scripts/verify-catalog.mjs",
-    "verify:orders": "node --env-file-if-exists=.env scripts/verify-local-orders.mjs",
-    "migrate": "pnpm build && node --env-file-if-exists=.env dist/database/migrate.js",
     "verify:database": "pnpm build && node --env-file-if-exists=.env scripts/verify-database.mjs",
     "import:catalog": "node --env-file-if-exists=.env scripts/import-catalog.mjs",
     "verify:catalog-reader": "pnpm build && node --env-file-if-exists=.env scripts/verify-catalog-reader.mjs",
-    "seed:demo-catalog": "node --env-file-if-exists=.env scripts/seed-demo-catalog.mjs"
+    "seed:demo-catalog": "node --env-file-if-exists=.env scripts/seed-demo-catalog.mjs",
+    "images:upload": "pnpm build && node --env-file-if-exists=.env scripts/upload-product-images.mjs",
+    "images:categories": "pnpm build && node --env-file-if-exists=.env scripts/upload-category-images.mjs"
   },
   "dependencies": {
     "@vercel/functions": "3.11.3",
     "express": "5.3.0",
     "pg": "8.23.1",
+    "sharp": "0.35.6",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -37,5 +38,10 @@
     "@vitest/coverage-v8": "5.0.3",
     "typescript": "~6.0.2",
     "vitest": "5.0.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn@<7.1.2": "7.1.2"
+    }
   }
 }
