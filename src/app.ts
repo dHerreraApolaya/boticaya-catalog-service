@@ -6,6 +6,7 @@ import { parseProductCatalog } from "./products/productCatalog.schema.js";
 import { createPgProductCatalogRepository } from "./products/productCatalog.repository.js";
 import type { Pool } from "pg";
 import { getInventory, getProducts } from "./products/product.repository.js";
+import type { ImageStorage } from "./modules/productImages/storage.js";
 import { createOrdersRouter, orderErrorResponse } from "./modules/orders/orders.router.js";
 import { createProductImagesRouter } from "./modules/productImages/productImages.router.js";
 import type { ProductImagesService } from "./modules/productImages/productImages.service.js";
@@ -19,6 +20,8 @@ export function createApp(
     /** Public Supabase project URL; product images are served from its public bucket. */
     imagesBaseUrl?: string;
     imageAdmin?: ProductImagesService;
+    /** Private bucket for prescription photos; without it prescription orders cannot be placed. */
+    prescriptionStorage?: ImageStorage;
   } = {},
 ) {
   const app = express();
@@ -84,7 +87,13 @@ export function createApp(
   });
   if (options.ordersEnabled) {
     if (!options.accessTokenSecret) throw new Error("Orders require an access token secret");
-    app.use(createOrdersRouter(pool, { accessTokenSecret: options.accessTokenSecret, imagesBaseUrl: options.imagesBaseUrl }));
+    app.use(
+      createOrdersRouter(pool, {
+        accessTokenSecret: options.accessTokenSecret,
+        imagesBaseUrl: options.imagesBaseUrl,
+        prescriptionStorage: options.prescriptionStorage,
+      }),
+    );
   }
 
   if (options.imageAdmin) {

@@ -13,9 +13,10 @@ const SAFE_PATH = /^[a-z0-9-]+(\/[a-z0-9-]+)*\.webp$/i;
 export function createSupabaseImageStorage(options: {
   url: string;
   serviceKey: string;
+  bucket?: string;
   fetcher?: typeof fetch;
 }): ImageStorage {
-  const base = `${options.url.replace(/\/$/, '')}/storage/v1/object/${PRODUCT_IMAGES_BUCKET}`;
+  const base = `${options.url.replace(/\/$/, '')}/storage/v1/object/${options.bucket ?? PRODUCT_IMAGES_BUCKET}`;
   const fetcher = options.fetcher ?? fetch;
   const headers = { Authorization: `Bearer ${options.serviceKey}`, apikey: options.serviceKey };
   const target = (path: string) => {

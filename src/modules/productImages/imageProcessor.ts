@@ -32,16 +32,21 @@ export function sniffImageType(data: Buffer): 'jpeg' | 'png' | 'webp' | null {
  * Re-encodes an uploaded photo: fixes orientation, bounds its size, drops all metadata
  * (EXIF/GPS) and outputs WebP, so the stored bytes never are the bytes the client sent.
  */
-export async function processProductImage(input: Buffer): Promise<ProcessedImage> {
-  if (input.length === 0 || input.length > MAX_UPLOAD_BYTES) throw new InvalidImage('too_large');
+export async function processProductImage(
+  input: Buffer,
+  options: { maxSide?: number; quality?: number; maxInputBytes?: number } = {},
+): Promise<ProcessedImage> {
+  const maxSide = options.maxSide ?? MAX_IMAGE_SIDE;
+  if (input.length === 0 || input.length > (options.maxInputBytes ?? MAX_UPLOAD_BYTES))
+    throw new InvalidImage('too_large');
   const type = sniffImageType(input);
   if (!type) throw new InvalidImage('unsupported_type');
   try {
     const pipeline = sharp(input, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'error', animated: false })
       .rotate()
-      .resize({ width: MAX_IMAGE_SIDE, height: MAX_IMAGE_SIDE, fit: 'inside', withoutEnlargement: true })
+      .resize({ width: maxSide, height: maxSide, fit: 'inside', withoutEnlargement: true })
       .flatten({ background: '#ffffff' })
-      .webp({ quality: 82, effort: 4 });
+      .webp({ quality: options.quality ?? 82, effort: 4 });
     const { data, info } = await pipeline.toBuffer({ resolveWithObject: true });
     if (data.length > MAX_UPLOAD_BYTES) throw new InvalidImage('too_large');
     return { data, mimeType: 'image/webp', width: info.width, height: info.height, byteSize: data.length };

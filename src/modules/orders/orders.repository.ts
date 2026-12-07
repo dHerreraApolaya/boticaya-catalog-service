@@ -11,6 +11,7 @@ export type OrderErrorCode =
   | 'pickup_point_unavailable'
   | 'delivery_zone_unavailable'
   | 'below_delivery_minimum'
+  | 'prescription_invalid'
   | 'idempotency_conflict';
 
 export class OrderError extends Error {
@@ -92,6 +93,7 @@ export interface OrderView {
   items: { productId: string; sku: string; name: string; quantity: number; unitPriceInCents: number }[];
   fulfillment: FulfillmentView;
   payment: { method: 'cash'; status: string; amountInCents: number };
+  prescription: { status: string } | null;
 }
 
 async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -153,8 +155,9 @@ export function createOrdersRepository(pool: Pool) {
               f.address_reference AS delivery_reference, pp.id AS pickup_id, pp.name AS pickup_name,
               pp.address AS pickup_address, pp.district AS pickup_district,
               pp.schedule AS pickup_schedule, pay.status AS payment_status,
-              pay.amount_cents AS payment_amount
+              pay.amount_cents AS payment_amount, rx.status AS prescription_status
        FROM orders.orders o
+       LEFT JOIN orders.prescriptions rx ON rx.order_id = o.id
        JOIN orders.fulfillments f ON f.order_id = o.id
        JOIN orders.pickup_points pp ON pp.id = f.warehouse_id
        JOIN orders.payments pay ON pay.order_id = o.id AND pay.status IN ('pending', 'paid')
@@ -199,6 +202,7 @@ export function createOrdersRepository(pool: Pool) {
               },
             },
       payment: { method: 'cash', status: row.payment_status, amountInCents: Number(row.payment_amount) },
+      prescription: row.prescription_status ? { status: row.prescription_status } : null,
     };
     return view;
   }
@@ -234,6 +238,23 @@ export function createOrdersRepository(pool: Pool) {
           : [];
         if (!cartId || !lines.length) throw new OrderError('empty_cart');
 
+        const prescriptionItems = await client.query<{ id: string }>(
+          'SELECT id FROM public.products WHERE id = ANY($1::text[]) AND requires_prescription ORDER BY id',
+          [lines.map((line) => line.product_id)],
+        );
+        const needsPrescription = prescriptionItems.rows.length > 0;
+        let prescriptionId: string | null = null;
+        if (needsPrescription) {
+          if (!input.prescription) throw new OrderError('prescription_required', prescriptionItems.rows[0]!.id);
+          const claim = await client.query<{ id: string }>(
+            `SELECT id FROM orders.prescriptions
+             WHERE id = $1 AND claim_hash = $2 AND order_id IS NULL FOR UPDATE`,
+            [input.prescription.id, createHash('sha256').update(input.prescription.token).digest('hex')],
+          );
+          if (!claim.rows[0]) throw new OrderError('prescription_invalid');
+          prescriptionId = claim.rows[0].id;
+        }
+
         const fulfillment = input.fulfillment;
         let dispatch: { pointId: string; feeInCents: number; minOrderInCents: number; district: string | null };
         if (fulfillment.type === 'pickup') {
@@ -268,8 +289,8 @@ export function createOrdersRepository(pool: Pool) {
         let reserved;
         try {
           reserved = await client.query<{ id: string; sku: string; name: string; price_in_cents: number }>(
-            'SELECT * FROM inventory.reserve_catalog_stock($1::text[], $2::int[])',
-            [lines.map((line) => line.product_id), lines.map((line) => line.quantity)],
+            'SELECT * FROM inventory.reserve_catalog_stock($1::text[], $2::int[], $3::boolean)',
+            [lines.map((line) => line.product_id), lines.map((line) => line.quantity), prescriptionId !== null],
           );
         } catch (error) {
           const failure = error as { code?: string; message?: string; detail?: string };
@@ -288,12 +309,14 @@ export function createOrdersRepository(pool: Pool) {
         const created = await client.query<{ id: string }>(
           `INSERT INTO orders.orders (cart_id, customer_id, status, contact_name, contact_email,
              contact_phone, subtotal_cents, delivery_fee_cents, idempotency_key, request_hash)
-           VALUES ($1, $2, 'pending_confirmation', $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+           VALUES ($1, $2, $10, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
           [cartId, owner.kind === 'customer' ? owner.customerId : null, input.contact.fullName, owner.email,
             input.contact.phone, subtotal, dispatch.feeInCents,
-            idempotencyKey, requestHash],
+            idempotencyKey, requestHash, prescriptionId ? 'pending_prescription' : 'pending_confirmation'],
         );
         const orderId = created.rows[0]!.id;
+        if (prescriptionId)
+          await client.query('UPDATE orders.prescriptions SET order_id = $1 WHERE id = $2', [orderId, prescriptionId]);
         for (const item of items) {
           await client.query(
             `INSERT INTO orders.order_items (order_id, product_id, sku, product_name, quantity, unit_price_cents)
@@ -327,6 +350,22 @@ export function createOrdersRepository(pool: Pool) {
          WHERE active ORDER BY name`,
       );
       return result.rows;
+    },
+
+    async savePrescription(input: {
+      id: string;
+      storagePath: string;
+      claimHash: string;
+      customerId: string | null;
+      consentVersion: string;
+    }) {
+      await transaction(pool, (client) =>
+        client.query(
+          `INSERT INTO orders.prescriptions (id, storage_path, claim_hash, customer_id, consent_version)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [input.id, input.storagePath, input.claimHash, input.customerId, input.consentVersion],
+        ),
+      );
     },
 
     async deliveryZones(): Promise<DeliveryZone[]> {

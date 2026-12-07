@@ -19,6 +19,14 @@ const server = createApp(pool, {
         storage: createSupabaseImageStorage({ url: config.SUPABASE_URL!, serviceKey: config.SUPABASE_SERVICE_ROLE_KEY! }),
       })
     : undefined,
+  prescriptionStorage:
+    config.SUPABASE_URL && config.SUPABASE_SERVICE_ROLE_KEY
+      ? createSupabaseImageStorage({
+          url: config.SUPABASE_URL,
+          serviceKey: config.SUPABASE_SERVICE_ROLE_KEY,
+          bucket: 'prescriptions',
+        })
+      : undefined,
 }).listen(
   config.PORT,
   config.BOTICAYA_HOST,

@@ -1,4 +1,7 @@
-import { Router, type Request, type RequestHandler, type Response } from 'express';
+import express, { Router, type Request, type RequestHandler, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { InvalidImage, processProductImage } from '../productImages/imageProcessor.js';
+import type { ImageStorage } from '../productImages/storage.js';
 import type { Pool } from 'pg';
 import { verifyAccessToken, type Customer } from './accessToken.js';
 import { createOrdersRepository, OrderError, type CartLine, type OrderErrorCode } from './orders.repository.js';
@@ -10,7 +13,16 @@ import {
   guestTokenSchema,
   idempotencyKeySchema,
   orderIdSchema,
+  PRESCRIPTION_CONSENT_VERSION,
+  prescriptionTokenSchema,
 } from './orders.schema.js';
+
+const PRESCRIPTION_MAX_INPUT_BYTES = 10 * 1024 * 1024;
+const PRESCRIPTION_MESSAGES: Record<InvalidImage['reason'], string> = {
+  too_large: 'La foto de la receta supera los 10 MB.',
+  unsupported_type: 'Sube una foto de la receta en JPG, PNG o WebP.',
+  corrupt: 'No pudimos leer la foto. Prueba con otra.',
+};
 
 /** Fixed-window limiter per client address for unauthenticated order creation. */
 export function createRateLimiter(limit: number, windowMs: number, now: () => number = Date.now, maxKeys = 10_000) {
@@ -32,7 +44,8 @@ export function createRateLimiter(limit: number, windowMs: number, now: () => nu
 const MESSAGES: Record<OrderErrorCode, string> = {
   empty_cart: 'Tu carrito está vacío.',
   unknown_product: 'Uno de los productos ya no está disponible.',
-  prescription_required: 'Los productos con receta todavía no se pueden comprar en línea.',
+  prescription_required: 'Sube la receta médica para los productos que la requieren.',
+  prescription_invalid: 'La receta que subiste ya no es válida. Súbela de nuevo.',
   insufficient_stock: 'No hay stock suficiente para uno de los productos.',
   pickup_point_unavailable: 'El local de recojo elegido no está disponible.',
   delivery_zone_unavailable: 'Por ahora no hacemos delivery a ese distrito.',
@@ -52,6 +65,8 @@ export function createOrdersRouter(
     accessTokenSecret: string;
     imagesBaseUrl?: string;
     guestRateLimiter?: (key: string) => number | null;
+    prescriptionStorage?: ImageStorage;
+    prescriptionRateLimiter?: (key: string) => number | null;
   },
 ) {
   const repository = createOrdersRepository(pool);
@@ -94,6 +109,61 @@ export function createOrdersRouter(
   router.get('/api/delivery-zones', async (_request, response) => {
     response.json(await repository.deliveryZones());
   });
+
+  const prescriptionStorage = options.prescriptionStorage;
+  if (prescriptionStorage) {
+    const prescriptionLimiter = options.prescriptionRateLimiter ?? createRateLimiter(10, 15 * 60 * 1000);
+    router.post(
+      '/api/prescriptions',
+      noStore,
+      express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: PRESCRIPTION_MAX_INPUT_BYTES }),
+      async (request, response) => {
+        const retryAfter = prescriptionLimiter(request.ip ?? 'unknown');
+        if (retryAfter !== null) {
+          response.set('Retry-After', String(retryAfter));
+          response.status(429).json({ error: 'too_many_requests', message: 'Subiste muchas recetas seguidas. Inténtalo en unos minutos.' });
+          return;
+        }
+        const token = prescriptionTokenSchema.safeParse(request.get('X-Prescription-Token'));
+        if (!token.success || request.get('X-Health-Data-Consent') !== PRESCRIPTION_CONSENT_VERSION)
+          return void invalid(response);
+        if (!Buffer.isBuffer(request.body) || request.body.length === 0)
+          return void response.status(415).json({ error: 'unsupported_type', message: PRESCRIPTION_MESSAGES.unsupported_type });
+        const header = request.get('Authorization');
+        const customer = header?.startsWith('Bearer ')
+          ? verifyAccessToken(header.slice(7), options.accessTokenSecret)
+          : null;
+        let image;
+        try {
+          image = await processProductImage(request.body, {
+            maxSide: 2000,
+            quality: 85,
+            maxInputBytes: PRESCRIPTION_MAX_INPUT_BYTES,
+          });
+        } catch (error) {
+          if (error instanceof InvalidImage)
+            return void response.status(422).json({ error: error.reason, message: PRESCRIPTION_MESSAGES[error.reason] });
+          throw error;
+        }
+        const id = randomUUID();
+        const storagePath = `${new Date().toISOString().slice(0, 7)}/${id}.webp`;
+        await prescriptionStorage.upload(storagePath, image.data, image.mimeType, { cacheSeconds: 0 });
+        try {
+          await repository.savePrescription({
+            id,
+            storagePath,
+            claimHash: createHash('sha256').update(token.data).digest('hex'),
+            customerId: customer?.id ?? null,
+            consentVersion: PRESCRIPTION_CONSENT_VERSION,
+          });
+        } catch (error) {
+          await prescriptionStorage.remove(storagePath).catch(() => undefined);
+          throw error;
+        }
+        response.status(201).json({ id });
+      },
+    );
+  }
 
   const guestLimiter = options.guestRateLimiter ?? createRateLimiter(10, 15 * 60 * 1000);
   const guestTokenHash = (request: Request) => {
