@@ -38,5 +38,10 @@
     "@vitest/coverage-v8": "5.0.3",
     "typescript": "~6.0.2",
     "vitest": "5.0.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn@<7.1.2": "7.1.2"
+    }
   }
 }

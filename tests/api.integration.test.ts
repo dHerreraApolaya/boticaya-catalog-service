@@ -118,7 +118,7 @@ describe('Express with real PostgreSQL', () => {
       error: 'service_unavailable',
       message: 'Servicio temporalmente no disponible.',
     });
-    expect(console.error).toHaveBeenCalledWith('API database operation failed');
+    expect(console.error).toHaveBeenCalledWith('API database operation failed', { code: 'unknown' });
   });
 
   it('keeps order reception off by default and returns JSON for unknown routes', async () => {
