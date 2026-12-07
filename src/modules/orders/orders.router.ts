@@ -2,7 +2,32 @@ import { Router, type Request, type RequestHandler, type Response } from 'expres
 import type { Pool } from 'pg';
 import { verifyAccessToken, type Customer } from './accessToken.js';
 import { createOrdersRepository, OrderError, type CartLine, type OrderErrorCode } from './orders.repository.js';
-import { cartSchema, checkoutSchema, idempotencyKeySchema, orderIdSchema } from './orders.schema.js';
+import { createHash } from 'node:crypto';
+import {
+  cartSchema,
+  checkoutSchema,
+  guestCheckoutSchema,
+  guestTokenSchema,
+  idempotencyKeySchema,
+  orderIdSchema,
+} from './orders.schema.js';
+
+/** Fixed-window limiter per client address for unauthenticated order creation. */
+export function createRateLimiter(limit: number, windowMs: number, now: () => number = Date.now, maxKeys = 10_000) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (key: string): number | null => {
+    const time = now();
+    const entry = hits.get(key);
+    if (!entry || entry.resetAt <= time) {
+      if (hits.size >= maxKeys) for (const [k, v] of hits) if (v.resetAt <= time) hits.delete(k);
+      if (hits.size >= maxKeys) hits.delete(hits.keys().next().value!);
+      hits.set(key, { count: 1, resetAt: time + windowMs });
+      return null;
+    }
+    entry.count += 1;
+    return entry.count > limit ? Math.ceil((entry.resetAt - time) / 1000) : null;
+  };
+}
 
 const MESSAGES: Record<OrderErrorCode, string> = {
   empty_cart: 'Tu carrito está vacío.',
@@ -21,7 +46,11 @@ type Authenticated = Request & { customer?: Customer };
  */
 export function createOrdersRouter(
   pool: Pool,
-  options: { accessTokenSecret: string; imagesBaseUrl?: string },
+  options: {
+    accessTokenSecret: string;
+    imagesBaseUrl?: string;
+    guestRateLimiter?: (key: string) => number | null;
+  },
 ) {
   const repository = createOrdersRepository(pool);
   const imageBase = options.imagesBaseUrl
@@ -58,6 +87,41 @@ export function createOrdersRouter(
 
   router.get('/api/pickup-points', async (_request, response) => {
     response.json(await repository.pickupPoints());
+  });
+
+  const guestLimiter = options.guestRateLimiter ?? createRateLimiter(10, 15 * 60 * 1000);
+  const guestTokenHash = (request: Request) => {
+    const token = guestTokenSchema.safeParse(request.get('X-Guest-Token'));
+    return token.success ? createHash('sha256').update(token.data).digest('hex') : null;
+  };
+  router.use('/api/guest', noStore);
+  router.post('/api/guest/orders', async (request, response) => {
+    const retryAfter = guestLimiter(request.ip ?? 'unknown');
+    if (retryAfter !== null) {
+      response.set('Retry-After', String(retryAfter));
+      response.status(429).json({ error: 'too_many_requests', message: 'Hiciste muchos pedidos seguidos. Inténtalo en unos minutos.' });
+      return;
+    }
+    const input = guestCheckoutSchema.safeParse(request.body);
+    const key = idempotencyKeySchema.safeParse(request.get('Idempotency-Key'));
+    const tokenHash = guestTokenHash(request);
+    if (!input.success || !key.success || !tokenHash) return void invalid(response);
+    const result = await repository.createGuestOrder(
+      { tokenHash, email: input.data.contact.email },
+      input.data,
+      key.data,
+    );
+    response.status(result.replayed ? 200 : 201).json(result.order);
+  });
+  router.get('/api/guest/orders/:id', async (request, response) => {
+    const id = orderIdSchema.safeParse(request.params.id);
+    const tokenHash = guestTokenHash(request);
+    const order = id.success && tokenHash ? await repository.guestOrder(tokenHash, id.data) : null;
+    if (!order) {
+      response.status(404).json({ error: 'not_found', message: 'No encontramos este pedido.' });
+      return;
+    }
+    response.json(order);
   });
 
   router.use(['/api/cart', '/api/orders'], noStore, authenticate);

@@ -61,3 +61,45 @@ describe('order input', () => {
       expect(cartSchema.safeParse({ items }).success).toBe(false);
   });
 });
+
+describe('guest checkout', () => {
+  const base = {
+    items: [{ productId: 'demo-product-0001', quantity: 2 }],
+    contact: { fullName: 'Ana Pérez', email: ' Ana@Example.org ', phone: '987654321' },
+    fulfillment: { type: 'pickup', pickupPointId: '7677780f-4019-4ae3-b490-7837ae325279' },
+    payment: { method: 'cash_on_pickup' },
+  };
+
+  it('accepts a guest order and normalizes the email', async () => {
+    const { guestCheckoutSchema } = await import('./orders.schema.js');
+    expect(guestCheckoutSchema.parse(base).contact.email).toBe('ana@example.org');
+  });
+
+  it.each([
+    ['bad email', { ...base, contact: { ...base.contact, email: 'nope' } }],
+    ['duplicate items', { ...base, items: [base.items[0], base.items[0]] }],
+    ['extra fields', { ...base, customerId: id }],
+    ['delivery', { ...base, fulfillment: { type: 'delivery' } }],
+  ])('rejects %s', async (_name, input) => {
+    const { guestCheckoutSchema } = await import('./orders.schema.js');
+    expect(guestCheckoutSchema.safeParse(input).success).toBe(false);
+  });
+
+  it('only accepts 32-byte base64url guest tokens', async () => {
+    const { guestTokenSchema } = await import('./orders.schema.js');
+    expect(guestTokenSchema.safeParse('A'.repeat(43)).success).toBe(true);
+    expect(guestTokenSchema.safeParse('A'.repeat(42)).success).toBe(false);
+    expect(guestTokenSchema.safeParse(`${'A'.repeat(42)}=`).success).toBe(false);
+  });
+
+  it('rate limits per key within the window and resets afterwards', async () => {
+    const { createRateLimiter } = await import('./orders.router.js');
+    let time = 0;
+    const limit = createRateLimiter(2, 1000, () => time, 2);
+    expect([limit('a'), limit('a'), limit('a')]).toEqual([null, null, 1]);
+    expect(limit('b')).toBeNull();
+    limit('c');
+    time = 1000;
+    expect(limit('a')).toBeNull();
+  });
+});
