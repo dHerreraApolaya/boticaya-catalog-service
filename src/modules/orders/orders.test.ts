@@ -50,6 +50,29 @@ describe('order input', () => {
       expect(checkoutSchema.safeParse(invalid).success).toBe(false);
   });
 
+  it('accepts delivery with cash on delivery and a matching payment only', () => {
+    const delivery = {
+      ...checkout,
+      fulfillment: {
+        type: 'delivery',
+        zoneId: '0b3c8f5e-2a41-4c1e-9b7d-6f2a1e3d4c5b',
+        address: '  Av. Huaylas 123, dpto 401 ',
+        reference: 'Frente al parque',
+      },
+      payment: { method: 'cash_on_delivery' },
+    };
+    const parsed = checkoutSchema.safeParse(delivery);
+    expect(parsed.success && parsed.data.fulfillment).toMatchObject({ address: 'Av. Huaylas 123, dpto 401' });
+    for (const invalid of [
+      { ...delivery, payment: { method: 'cash_on_pickup' } },
+      { ...checkout, payment: { method: 'cash_on_delivery' } },
+      { ...delivery, fulfillment: { ...delivery.fulfillment, address: 'abc' } },
+      { ...delivery, fulfillment: { ...delivery.fulfillment, zoneId: 'chorrillos' } },
+      { ...delivery, fulfillment: { ...delivery.fulfillment, feeInCents: 0 } },
+    ])
+      expect(checkoutSchema.safeParse(invalid).success).toBe(false);
+  });
+
   it('accepts an empty cart and rejects prices, duplicates and bad quantities', () => {
     expect(cartSchema.safeParse({ items: [] }).success).toBe(true);
     for (const items of [

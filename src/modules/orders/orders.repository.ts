@@ -9,6 +9,7 @@ export type OrderErrorCode =
   | 'prescription_required'
   | 'insufficient_stock'
   | 'pickup_point_unavailable'
+  | 'delivery_zone_unavailable'
   | 'idempotency_conflict';
 
 export class OrderError extends Error {
@@ -62,6 +63,22 @@ export interface PickupPoint {
   schedule: string;
 }
 
+export interface DeliveryZone {
+  id: string;
+  district: string;
+  feeInCents: number;
+}
+
+export type FulfillmentView =
+  | { method: 'pickup'; status: string; pickupPoint: PickupPoint }
+  | {
+      method: 'delivery';
+      status: string;
+      address: string;
+      district: string;
+      reference: string | null;
+    };
+
 export interface OrderView {
   id: string;
   status: string;
@@ -71,7 +88,7 @@ export interface OrderView {
   deliveryFeeInCents: number;
   totalInCents: number;
   items: { productId: string; sku: string; name: string; quantity: number; unitPriceInCents: number }[];
-  fulfillment: { method: 'pickup'; status: string; pickupPoint: PickupPoint };
+  fulfillment: FulfillmentView;
   payment: { method: 'cash'; status: string; amountInCents: number };
 }
 
@@ -129,7 +146,9 @@ export function createOrdersRepository(pool: Pool) {
     const order = await db.query(
       `SELECT o.id, o.status, o.created_at AS "createdAt", o.contact_name, o.contact_email,
               o.contact_phone, o.subtotal_cents, o.delivery_fee_cents, o.total_cents,
-              f.status AS fulfillment_status, pp.id AS pickup_id, pp.name AS pickup_name,
+              f.method AS fulfillment_method, f.status AS fulfillment_status,
+              f.address AS delivery_address, f.district AS delivery_district,
+              f.address_reference AS delivery_reference, pp.id AS pickup_id, pp.name AS pickup_name,
               pp.address AS pickup_address, pp.district AS pickup_district,
               pp.schedule AS pickup_schedule, pay.status AS payment_status,
               pay.amount_cents AS payment_amount
@@ -157,17 +176,26 @@ export function createOrdersRepository(pool: Pool) {
       deliveryFeeInCents: Number(row.delivery_fee_cents),
       totalInCents: Number(row.total_cents),
       items: items.rows,
-      fulfillment: {
-        method: 'pickup',
-        status: row.fulfillment_status,
-        pickupPoint: {
-          id: row.pickup_id,
-          name: row.pickup_name,
-          address: row.pickup_address,
-          district: row.pickup_district,
-          schedule: row.pickup_schedule,
-        },
-      },
+      fulfillment:
+        row.fulfillment_method === 'delivery'
+          ? {
+              method: 'delivery',
+              status: row.fulfillment_status,
+              address: row.delivery_address,
+              district: row.delivery_district,
+              reference: row.delivery_reference,
+            }
+          : {
+              method: 'pickup',
+              status: row.fulfillment_status,
+              pickupPoint: {
+                id: row.pickup_id,
+                name: row.pickup_name,
+                address: row.pickup_address,
+                district: row.pickup_district,
+                schedule: row.pickup_schedule,
+              },
+            },
       payment: { method: 'cash', status: row.payment_status, amountInCents: Number(row.payment_amount) },
     };
     return view;
@@ -204,11 +232,26 @@ export function createOrdersRepository(pool: Pool) {
           : [];
         if (!cartId || !lines.length) throw new OrderError('empty_cart');
 
-        const pickup = await client.query(
-          'SELECT id FROM orders.pickup_points WHERE id = $1 AND active',
-          [input.fulfillment.pickupPointId],
-        );
-        if (!pickup.rows[0]) throw new OrderError('pickup_point_unavailable');
+        const fulfillment = input.fulfillment;
+        let dispatch: { pointId: string; feeInCents: number; district: string | null };
+        if (fulfillment.type === 'pickup') {
+          const pickup = await client.query<{ id: string }>(
+            'SELECT id FROM orders.pickup_points WHERE id = $1 AND active',
+            [fulfillment.pickupPointId],
+          );
+          if (!pickup.rows[0]) throw new OrderError('pickup_point_unavailable');
+          dispatch = { pointId: pickup.rows[0].id, feeInCents: 0, district: null };
+        } else {
+          const zone = await client.query<{ dispatch_point_id: string; fee_cents: number; district: string }>(
+            `SELECT z.dispatch_point_id, z.fee_cents, z.district FROM orders.delivery_zones z
+             JOIN orders.pickup_points pp ON pp.id = z.dispatch_point_id AND pp.active
+             WHERE z.id = $1 AND z.active`,
+            [fulfillment.zoneId],
+          );
+          const row = zone.rows[0];
+          if (!row) throw new OrderError('delivery_zone_unavailable');
+          dispatch = { pointId: row.dispatch_point_id, feeInCents: Number(row.fee_cents), district: row.district };
+        }
 
         let reserved;
         try {
@@ -232,9 +275,9 @@ export function createOrdersRepository(pool: Pool) {
         const created = await client.query<{ id: string }>(
           `INSERT INTO orders.orders (cart_id, customer_id, status, contact_name, contact_email,
              contact_phone, subtotal_cents, delivery_fee_cents, idempotency_key, request_hash)
-           VALUES ($1, $2, 'pending_confirmation', $3, $4, $5, $6, 0, $7, $8) RETURNING id`,
+           VALUES ($1, $2, 'pending_confirmation', $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
           [cartId, owner.kind === 'customer' ? owner.customerId : null, input.contact.fullName, owner.email,
-            input.contact.phone, subtotal,
+            input.contact.phone, subtotal, dispatch.feeInCents,
             idempotencyKey, requestHash],
         );
         const orderId = created.rows[0]!.id;
@@ -246,13 +289,16 @@ export function createOrdersRepository(pool: Pool) {
           );
         }
         await client.query(
-          `INSERT INTO orders.fulfillments (order_id, warehouse_id, method) VALUES ($1, $2, 'pickup')`,
-          [orderId, input.fulfillment.pickupPointId],
+          `INSERT INTO orders.fulfillments (order_id, warehouse_id, method, district, address, address_reference)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [orderId, dispatch.pointId, fulfillment.type, dispatch.district,
+            fulfillment.type === 'delivery' ? fulfillment.address : null,
+            fulfillment.type === 'delivery' ? fulfillment.reference || null : null],
         );
         await client.query(
           `INSERT INTO orders.payments (order_id, fulfillment_method, method, amount_cents)
-           VALUES ($1, 'pickup', 'cash', $2)`,
-          [orderId, subtotal],
+           VALUES ($1, $2, 'cash', $3)`,
+          [orderId, fulfillment.type, subtotal + dispatch.feeInCents],
         );
         await client.query("UPDATE orders.carts SET status = 'converted', updated_at = now() WHERE id = $1", [
           cartId,
@@ -266,6 +312,15 @@ export function createOrdersRepository(pool: Pool) {
       const result = await pool.query<PickupPoint>(
         `SELECT id, name, address, district, schedule FROM orders.pickup_points
          WHERE active ORDER BY name`,
+      );
+      return result.rows;
+    },
+
+    async deliveryZones(): Promise<DeliveryZone[]> {
+      const result = await pool.query<DeliveryZone>(
+        `SELECT z.id, z.district, z.fee_cents AS "feeInCents" FROM orders.delivery_zones z
+         JOIN orders.pickup_points pp ON pp.id = z.dispatch_point_id AND pp.active
+         WHERE z.active ORDER BY z.district`,
       );
       return result.rows;
     },

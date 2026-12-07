@@ -35,6 +35,7 @@ const MESSAGES: Record<OrderErrorCode, string> = {
   prescription_required: 'Los productos con receta todavía no se pueden comprar en línea.',
   insufficient_stock: 'No hay stock suficiente para uno de los productos.',
   pickup_point_unavailable: 'El local de recojo elegido no está disponible.',
+  delivery_zone_unavailable: 'Por ahora no hacemos delivery a ese distrito.',
   idempotency_conflict: 'Este pedido ya se envió con otros datos. Recarga la página e inténtalo de nuevo.',
 };
 
@@ -87,6 +88,10 @@ export function createOrdersRouter(
 
   router.get('/api/pickup-points', async (_request, response) => {
     response.json(await repository.pickupPoints());
+  });
+
+  router.get('/api/delivery-zones', async (_request, response) => {
+    response.json(await repository.deliveryZones());
   });
 
   const guestLimiter = options.guestRateLimiter ?? createRateLimiter(10, 15 * 60 * 1000);
