@@ -4,19 +4,35 @@ import { readConfig } from "./src/config.js";
 import { createPool } from "./src/database/pool.js";
 import { verifyCatalogReader } from "./src/database/readerCheck.js";
 import { createPublicCatalogApp } from "./src/publicApp.js";
+import { createSupabaseImageStorage } from "./src/modules/productImages/storage.js";
 
 const config = readConfig(process.env);
-if (!config.BOTICAYA_DB_SSL || config.BOTICAYA_ORDERS_ENABLED || config.BOTICAYA_IMAGE_ADMIN_ENABLED) {
-  throw new Error("Public deployment requires TLS and disabled orders and image admin");
+if (!config.BOTICAYA_DB_SSL || config.BOTICAYA_IMAGE_ADMIN_ENABLED) {
+  throw new Error("Public deployment requires TLS and disabled image admin");
 }
 const pool = createPool(config, { serverless: true });
 pool.on("error", () => console.error("Catalog database connection failed"));
 attachDatabasePool(pool);
 const app = express();
 app.disable("x-powered-by");
+// Vercel sets X-Forwarded-For to the real client address, which the order rate limits key on.
+app.set("trust proxy", true);
 app.use(createPublicCatalogApp(pool, {
   allowedOrigin: process.env.BOTICAYA_WEB_ORIGIN ?? "",
   verifyReader: () => verifyCatalogReader(pool),
   imagesBaseUrl: config.SUPABASE_URL,
+  orders: config.BOTICAYA_ORDERS_ENABLED
+    ? {
+        accessTokenSecret: config.BOTICAYA_ACCESS_TOKEN_SECRET!,
+        prescriptionStorage:
+          config.SUPABASE_URL && config.SUPABASE_SERVICE_ROLE_KEY
+            ? createSupabaseImageStorage({
+                url: config.SUPABASE_URL,
+                serviceKey: config.SUPABASE_SERVICE_ROLE_KEY,
+                bucket: "prescriptions",
+              })
+            : undefined,
+      }
+    : undefined,
 }));
 export default app;

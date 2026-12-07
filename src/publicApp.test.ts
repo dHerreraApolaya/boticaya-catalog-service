@@ -12,9 +12,9 @@ afterEach(async () => {
     server.closeAllConnections();
   })));
 });
-async function setup(verifyReader = vi.fn(async () => {})) {
+async function setup(verifyReader = vi.fn(async () => {}), orders?: { accessTokenSecret: string }) {
   const query = vi.fn(async () => ({ rows: [] }));
-  const app = createPublicCatalogApp({ query } as unknown as Pool, { allowedOrigin: origin, verifyReader });
+  const app = createPublicCatalogApp({ query } as unknown as Pool, { allowedOrigin: origin, verifyReader, orders });
   const server = createServer(app);
   servers.push(server);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -76,5 +76,29 @@ describe("public demo boundary", () => {
     expect(query).not.toHaveBeenCalled();
     expect((await get("/api/categories")).status).toBe(200);
     expect(verifyReader).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps order routes closed unless orders are enabled", async () => {
+    const { get } = await setup();
+    for (const path of ["/api/pickup-points", "/api/delivery-zones", "/api/guest/orders", "/api/prescriptions"])
+      expect((await get(path)).status).toBe(404);
+  });
+  it("opens only the order routes and methods when orders are enabled", async () => {
+    const { get, verifyReader } = await setup(vi.fn(async () => {}), { accessTokenSecret: "s".repeat(40) });
+    expect(await (await get("/healthz")).json()).toEqual({ status: "ok", mode: "demo-orders" });
+    expect((await get("/api/pickup-points")).status).toBe(200);
+    expect((await get("/api/delivery-zones")).status).toBe(200);
+    expect((await get("/api/cart")).status).toBe(401);
+    expect((await get("/api/orders", { method: "POST" })).status).toBe(401);
+    expect((await get("/api/guest/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status).toBe(400);
+    expect((await get("/api/guest/orders/0d7a1c55-3b2e-4f61-9a8c-5e4d3c2b1a00")).status).toBe(404);
+    expect((await get("/api/prescriptions", { method: "POST" })).status).toBe(404);
+    expect((await get("/api/pickup-points", { method: "POST" })).status).toBe(405);
+    expect((await get("/api/guest/orders/x")).status).toBe(404);
+    expect((await get("/api/orders/0d7a1c55-3b2e-4f61-9a8c-5e4d3c2b1a00", { method: "DELETE" })).status).toBe(405);
+    const preflight = await get("/api/cart", { method: "OPTIONS", headers: { Origin: origin } });
+    expect(preflight.headers.get("access-control-allow-methods")).toBe("GET, HEAD, PUT, OPTIONS");
+    expect((await get("/api/guest/orders", { method: "POST", headers: { Origin: "https://evil.example.org" } })).status).toBe(403);
+    expect(verifyReader).toHaveBeenCalledTimes(1);
   });
 });
