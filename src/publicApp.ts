@@ -1,4 +1,4 @@
-import express from "express";
+import express, { type RequestHandler } from "express";
 import type { Pool } from "pg";
 import { createApp } from "./app.js";
 import type { ImageStorage } from "./modules/productImages/storage.js";
@@ -19,6 +19,7 @@ export function createPublicCatalogApp(pool: Pool, options: {
   imagesBaseUrl?: string;
   /** Turns on the orders module (cart, checkout, guest orders, prescriptions) behind the same boundary. */
   orders?: { accessTokenSecret: string; prescriptionStorage?: ImageStorage };
+  metrics?: RequestHandler;
 }) {
   const origin = new URL(options.allowedOrigin);
   if (origin.protocol !== "https:" || origin.origin !== options.allowedOrigin) {
@@ -26,6 +27,7 @@ export function createPublicCatalogApp(pool: Pool, options: {
   }
   const app = express();
   app.disable("x-powered-by");
+  if (options.metrics) app.use(options.metrics);
   let readiness: Promise<void> | undefined;
   app.use(async (request, response, next) => {
     response.set({

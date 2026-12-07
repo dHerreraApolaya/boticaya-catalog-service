@@ -1,9 +1,10 @@
 import express from "express";
-import { attachDatabasePool } from "@vercel/functions";
+import { attachDatabasePool, waitUntil } from "@vercel/functions";
 import { readConfig } from "./src/config.js";
 import { createPool } from "./src/database/pool.js";
 import { verifyCatalogReader } from "./src/database/readerCheck.js";
 import { createPublicCatalogApp } from "./src/publicApp.js";
+import { createBetterStackSink, createRequestMetrics } from "./src/observability/requestMetrics.js";
 import { createSupabaseImageStorage } from "./src/modules/productImages/storage.js";
 
 const config = readConfig(process.env);
@@ -21,6 +22,11 @@ app.use(createPublicCatalogApp(pool, {
   allowedOrigin: process.env.BOTICAYA_WEB_ORIGIN ?? "",
   verifyReader: () => verifyCatalogReader(pool),
   imagesBaseUrl: config.SUPABASE_URL,
+  metrics: createRequestMetrics(createBetterStackSink({
+    ingestUrl: config.BETTERSTACK_INGEST_URL,
+    sourceToken: config.BETTERSTACK_SOURCE_TOKEN,
+    defer: waitUntil,
+  })),
   orders: config.BOTICAYA_ORDERS_ENABLED
     ? {
         accessTokenSecret: config.BOTICAYA_ACCESS_TOKEN_SECRET!,
