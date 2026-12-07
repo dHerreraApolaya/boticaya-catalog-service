@@ -22,6 +22,8 @@ const environmentSchema = z
     SUPABASE_URL: z.url().refine((value) => new URL(value).protocol === "https:").optional(),
     SUPABASE_SERVICE_ROLE_KEY: z.string().min(20).optional(),
     BOTICAYA_IMAGE_ADMIN_ENABLED: booleanSchema.default(false),
+    BETTERSTACK_INGEST_URL: z.url().refine((value) => new URL(value).protocol === "https:").optional(),
+    BETTERSTACK_SOURCE_TOKEN: z.string().regex(/^[A-Za-z0-9_-]{8,200}$/).optional(),
   })
   .superRefine((config, context) => {
     if (config.BOTICAYA_ORDERS_ENABLED && !config.BOTICAYA_ACCESS_TOKEN_SECRET) {
