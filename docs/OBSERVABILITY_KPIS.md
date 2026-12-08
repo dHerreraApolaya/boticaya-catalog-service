@@ -75,3 +75,15 @@ In Log SQL the JSON fields are only reachable through `raw`, and the time filter
 
 - Only server time in catalog is measured. Identity (login) and browser time are not part of these KPIs yet.
 - Each serverless instance sends its own events; there is no sampling, which is fine at demo traffic.
+
+## Traces
+
+When the Better Stack variables are set, the public API also sends OpenTelemetry traces (OTLP/HTTP, `/v1/traces` on the same ingesting host and token). Each known route gets a server span named `<METHOD> <route template>`, with one child span per Postgres query.
+
+- Spans carry the route template, method, status, journey and the SQL text with `$n` placeholders. Parameter values, query strings, bodies and error messages are never recorded; a failed query only records its error code.
+- View them in Events > Explore traces (source `boticaya-catalog-produccion`). Free plan: 3 GB a month, 3-day retention.
+- Spans are flushed after each response through `waitUntil`, so serverless instances do not lose them.
+
+## Checkout funnel (aggregate)
+
+Saved Events query "Embudo de compra" (926618) counts requests per step: catalog or search, cart update, delivery or pickup options, order created. It counts requests, not visitors: no session or user id is sent, so it shows volume and drop between steps, not per-visitor conversion.
