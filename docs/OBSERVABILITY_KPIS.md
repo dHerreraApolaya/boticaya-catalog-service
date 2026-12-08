@@ -21,7 +21,9 @@ No personal data, tokens, search terms or order contents are recorded.
 
 Without both variables the events only go to the Vercel logs. Delivery runs after the response through `waitUntil`, has a 2 second timeout, and a failure never affects the request.
 
-## Queries (Better Stack, SQL in Explore or a dashboard chart)
+## Queries (Better Stack, Events > Log SQL)
+
+These run as saved Events queries on the free plan: "KPI por ruta" (926365) and "p95 latencia" (926364). Do not use "Add to dashboard" on them: it creates extracted metrics, which are billable.
 
 p95 and p99 per journey over the selected range:
 
@@ -33,7 +35,7 @@ SELECT
   quantile(0.95)(JSONExtract(raw, 'duration_ms', 'Nullable(Float64)')) AS p95_ms,
   quantile(0.99)(JSONExtract(raw, 'duration_ms', 'Nullable(Float64)')) AS p99_ms
 FROM {{source}}
-WHERE {{time}} AND JSONExtract(raw, 'event', 'Nullable(String)') = 'http_request'
+WHERE dt BETWEEN {{start_time}} AND {{end_time}} AND JSONExtract(raw, 'event', 'Nullable(String)') = 'http_request'
 GROUP BY journey
 ORDER BY journey
 ```
@@ -50,7 +52,7 @@ SELECT
   quantile(0.99)(JSONExtract(raw, 'duration_ms', 'Nullable(Float64)')) AS p99_ms,
   countIf(JSONExtract(raw, 'status', 'Nullable(Int32)') >= 500) / count() AS error_rate
 FROM {{source}}
-WHERE {{time}} AND JSONExtract(raw, 'event', 'Nullable(String)') = 'http_request'
+WHERE dt BETWEEN {{start_time}} AND {{end_time}} AND JSONExtract(raw, 'event', 'Nullable(String)') = 'http_request'
 GROUP BY journey, method, route
 ORDER BY p95_ms DESC
 ```
@@ -63,11 +65,11 @@ SELECT
   JSONExtract(raw, 'journey', 'Nullable(String)') AS series,
   quantile(0.95)(JSONExtract(raw, 'duration_ms', 'Nullable(Float64)')) AS value
 FROM {{source}}
-WHERE {{time}} AND JSONExtract(raw, 'event', 'Nullable(String)') = 'http_request'
+WHERE dt BETWEEN {{start_time}} AND {{end_time}} AND JSONExtract(raw, 'event', 'Nullable(String)') = 'http_request'
 GROUP BY time, series
 ```
 
-The placeholders `{{source}}` and `{{time}}` follow Better Stack's dashboard query syntax. If the source stores JSON fields as columns, replace `JSONExtract(raw, 'x', ...)` with the column name.
+In Log SQL the JSON fields are only reachable through `raw`, and the time filter must use `dt` (`time` exists only as the `{{time}} AS time` bucket in time series).
 
 ## Limits
 

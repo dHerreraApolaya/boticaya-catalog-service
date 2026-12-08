@@ -22,11 +22,13 @@
     "verify:catalog-reader": "pnpm build && node --env-file-if-exists=.env scripts/verify-catalog-reader.mjs",
     "seed:demo-catalog": "node --env-file-if-exists=.env scripts/seed-demo-catalog.mjs",
     "images:upload": "pnpm build && node --env-file-if-exists=.env scripts/upload-product-images.mjs",
-    "images:categories": "pnpm build && node --env-file-if-exists=.env scripts/upload-category-images.mjs"
+    "images:categories": "pnpm build && node --env-file-if-exists=.env scripts/upload-category-images.mjs",
+    "mailer": "pnpm build && node --env-file=.env.mailer scripts/order-mailer.mjs"
   },
   "dependencies": {
     "@vercel/functions": "3.11.3",
     "express": "5.3.0",
+    "nodemailer": "^10.6.4",
     "pg": "8.23.1",
     "sharp": "0.35.6",
     "zod": "4.6.7"
@@ -34,6 +36,7 @@
   "devDependencies": {
     "@types/express": "5.0.6",
     "@types/node": "^24.19.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/pg": "8.23.1",
     "@vitest/coverage-v8": "5.0.3",
     "typescript": "~6.0.2",
